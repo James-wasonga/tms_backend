@@ -1,33 +1,16 @@
-// const express = require("express");
-// const router = express.Router();
-// const { userById, read, getAllUsers, signup } = require("../controllers/user");
-
-// router.get("/", getAllUsers)
-
-// router.get("/:userId", read);
-
-// router.param("userId", userById);
-// module.exports = router;
-
 const express = require("express");
 const router = express.Router();
-const { 
-  userById, 
-  read, 
-  getAllUsers, 
-  updateUser, 
-  changePassword 
-} = require("../controllers/user");
-
+const { userById, read, getAllUsers, updateUser, changePassword } = require("../controllers/user");
 const { requireUserSignin } = require("../controllers/auth-user");
+const { requireSuperadminSignin } = require("../controllers/auth-owner");
+const { passwordChangeValidator } = require("../validator");
 
-// Static routes MUST come before /:userId parameter routes
-router.get("/", getAllUsers);
+// Static routes must come before /:userId
+router.get("/", requireSuperadminSignin, getAllUsers);
 router.put("/update", requireUserSignin, updateUser);
-router.put("/change-password", requireUserSignin, changePassword);
+router.put("/change-password", requireUserSignin, passwordChangeValidator, changePassword);
 
-// Parameter routes
-router.get("/:userId", read);
+router.get("/:userId", requireSuperadminSignin, read);
 
 router.param("userId", userById);
 

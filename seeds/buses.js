@@ -1,11 +1,18 @@
 const Bus = require('../models/Bus');
 
-// Helper: generate ISO date string N days from today
+const { todayInKenya } = require('../helpers/misc');
+
+// YYYY-MM-DD, N days from today in Kenyan time.
 const daysFromNow = (n) => {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return d.toISOString().split('T')[0];
+  const [y, m, d] = todayInKenya().split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 };
+
+// Photos in the frontend's public/images/buses folder, where the name differs from the brand.
+const BRAND_IMAGES = { 'guardian-angel': 'guardian-angel1', '2nk': 'default-bus' };
+
+// How many days ahead demo departures are scheduled.
+const DEMO_DAYS = 7;
 
 const createBuses = () => {
   const buses = [];
@@ -265,12 +272,13 @@ const createBuses = () => {
     }
   ];
 
-  // Generate records across 5 upcoming days
+  // Generate departures for today and the next DEMO_DAYS days.
+  const slugify = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   routeTemplates.forEach((template) => {
-    // Single brand slug for all buses of this brand
-    const brandSlug = template.slugPrefix || 'bus';
+    const brand = template.slugPrefix || "bus";
 
-    for (let day = 1; day <= 5; day++) {
+    for (let day = 0; day <= DEMO_DAYS; day++) {
+      const journeyDate = daysFromNow(day);
       buses.push({
         name: template.name,
         busNumber: template.busNumber,
@@ -284,11 +292,14 @@ const createBuses = () => {
         features: template.features,
         description: template.description,
         departure_time: template.departure_time,
-        journeyDate: daysFromNow(day),
+        journeyDate,
         isAvailable: true,
+        isDemo: true,
         bookedSeat: [],
         soldSeat: [],
-        slug: brandSlug, // All Easy Coach get 'easy-coach', ENA Coach get 'ena-coach', etc.
+        image: `/images/buses/${BRAND_IMAGES[brand] || brand}.jpg`,
+        // Every departure needs its own slug: the seat map and bookings look buses up by it.
+        slug: `${brand}-${slugify(template.busNumber)}-${journeyDate}`,
       });
     }
   });
@@ -296,20 +307,34 @@ const createBuses = () => {
   return buses;
 };
 
+const BRAND_SLUGS = () => [...new Set([...createBuses().map((b) => b.slug.replace(/-[a-z0-9]+-[a-z0-9]+-\d{4}-\d{2}-\d{2}$/, "")), "bus"])];
+
+// Adds any missing demo departures without touching existing buses, so
+// restarts never wipe booked seats or operator-created buses.
+// Set SEED_DEMO_BUSES=false to turn demo data off.
 exports.seedBuses = async () => {
+  if (String(process.env.SEED_DEMO_BUSES || "true").toLowerCase() === "false") return;
   try {
-    // 1. Drop the unique index on 'slug' from MongoDB so duplicate slugs are permitted
-    await Bus.collection.dropIndex('slug_1').catch(() => {
-      // Index might not exist yet, ignore error
-    });
+    // Older versions gave every bus of a brand the same slug. Remove those
+    // seeded (owner-less) records, then restore the unique slug index.
+    const legacy = await Bus.deleteMany({ owner: { $exists: false }, slug: { $in: BRAND_SLUGS() } });
+    if (legacy.deletedCount) console.log(`Removed ${legacy.deletedCount} old demo buses with shared slugs.`);
+    await Bus.createIndexes().catch((err) => console.error("Bus index error:", err.message));
 
-    // 2. Clear old data and insert new standardized buses
-    await Bus.deleteMany({});
     const buses = createBuses();
-    await Bus.insertMany(buses, { validateBeforeSave: false });
+    const result = await Bus.bulkWrite(
+      buses.map((bus) => ({
+        updateOne: { filter: { slug: bus.slug }, update: { $setOnInsert: bus }, upsert: true },
+      })),
+      { ordered: false }
+    );
 
-    console.log(`✅ Seeded ${buses.length} bus records successfully across all locations and schedule times.`);
+    // Tidy up demo departures that ended more than 30 days ago.
+    const cutoff = daysFromNow(-30);
+    await Bus.deleteMany({ isDemo: true, journeyDate: { $lt: cutoff } });
+
+    if (result.upsertedCount) console.log(`Added ${result.upsertedCount} demo bus departures.`);
   } catch (err) {
-    console.error('Bus seed error:', err.message);
+    console.error("Bus seed error:", err.message);
   }
 };
