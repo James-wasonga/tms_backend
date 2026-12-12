@@ -17,11 +17,14 @@ exports.bookingById = async (req, res, next, id) => {
   next();
 };
 
+const LIST_LIMIT = 2000;
+
 exports.getAllBookings = async (req, res) => {
   const bookings = await Booking.find({})
     .sort({ createdAt: -1 })
+    .limit(LIST_LIMIT)
     .populate("bus", BUS_FIELDS)
-    .populate("owner self", "name email")
+    .populate("owner self cancelledBy checkedInBy", "name email")
     .populate("user guest", "name email phone");
   res.status(200).json({ data: bookings, status: "OK" });
 };
@@ -29,8 +32,9 @@ exports.getAllBookings = async (req, res) => {
 exports.getOwnerBookings = async (req, res) => {
   const bookings = await Booking.find({ owner: req.ownerauth._id })
     .sort({ createdAt: -1 })
+    .limit(LIST_LIMIT)
     .populate("bus", BUS_FIELDS)
-    .populate("self", "name email")
+    .populate("self cancelledBy checkedInBy", "name email")
     .populate("user guest", "name email phone");
   res.status(200).json({ data: bookings, status: "OK" });
 };
@@ -46,10 +50,21 @@ exports.postSold = async (req, res) => {
   const updated = await claimSeats(bus._id, seats, "soldSeat");
   if (!updated) return res.status(409).json({ error: "One or more of those seats were just taken." });
 
+  const clean = (v, n) => (v === undefined || v === null ? undefined : String(v).trim().slice(0, n) || undefined);
+  const name = clean(req.body.passengerName, 60);
+  const phone = clean(req.body.phone, 20);
+  const from = clean(req.body.from, 80) || (bus.boardingPoints || [])[0];
+  const to = clean(req.body.to, 80) || (bus.droppingPoints || []).slice(-1)[0];
+
   const booking = await Booking.create({
     bus: bus._id,
     owner: bus.owner,
     self: req.ownerauth._id,
+    passengersInfo: seats.map((seat, i) => ({ seat, name: i === 0 ? name : undefined })),
+    phone,
+    from,
+    to,
+    travelDate: toDate(bus.journeyDate),
     seats,
     seatNumber: seats.join(","),
     passengers: seats.length,
@@ -66,25 +81,110 @@ exports.postSold = async (req, res) => {
 };
 
 const VERIFICATION = ["verified", "notverified", "payed"];
+const REFUND = ["none", "pending", "refunded"];
 
+const reloadBooking = (id) =>
+  Booking.findById(id)
+    .populate("bus", BUS_FIELDS)
+    .populate("owner self cancelledBy checkedInBy", "name email")
+    .populate("user guest", "name email phone");
+
+// PATCH /api/bookings/:bookingId — operator updates: check-in, refund status,
+// or the legacy verification flag.
 exports.changeVerificationStatus = async (req, res) => {
-  if (!VERIFICATION.includes(req.body.verification)) {
-    return res.status(400).json({ error: `verification must be one of: ${VERIFICATION.join(", ")}` });
-  }
   const booking = req.booking;
-  booking.verification = req.body.verification;
+  const { verification, checkedIn, refundStatus, refundNote } = req.body;
+
+  if (verification !== undefined) {
+    if (!VERIFICATION.includes(verification)) {
+      return res.status(400).json({ error: `verification must be one of: ${VERIFICATION.join(", ")}` });
+    }
+    booking.verification = verification;
+  }
+
+  if (checkedIn !== undefined) {
+    if (booking.status === "cancelled") return res.status(409).json({ error: "This booking was cancelled." });
+    booking.checkedInAt = checkedIn ? booking.checkedInAt || new Date() : undefined;
+    booking.checkedInBy = checkedIn ? req.ownerauth._id : undefined;
+  }
+
+  if (refundStatus !== undefined) {
+    if (!REFUND.includes(refundStatus)) {
+      return res.status(400).json({ error: `refundStatus must be one of: ${REFUND.join(", ")}` });
+    }
+    booking.refundStatus = refundStatus;
+  }
+  if (refundNote !== undefined) booking.refundNote = String(refundNote).slice(0, 300);
+
   await booking.save();
-  res.status(200).json({ data: booking, status: "OK" });
+  res.status(200).json({ data: await reloadBooking(booking._id), status: "OK" });
 };
 
-// DELETE /api/bookings/:bookingId — the bus operator or a superadmin cancels a
-// booking and frees its seats. Refunds are handled separately.
-exports.deleteBooking = async (req, res) => {
+// Cancels a booking: frees its seats and keeps the record. Paid M-Pesa
+// bookings are marked as awaiting a refund.
+const cancelBooking = async (req, res) => {
   const booking = req.booking;
+  if (booking.status === "cancelled") return res.status(409).json({ error: "This booking is already cancelled." });
+
   const seats = booking.seats && booking.seats.length ? booking.seats : parseSeats(booking.seatNumber) || [];
   if (booking.bus) await releaseSeats(booking.bus._id, seats);
-  await Booking.deleteOne({ _id: booking._id });
-  res.status(204).end();
+
+  booking.status = "cancelled";
+  booking.cancelledAt = new Date();
+  booking.cancelledBy = req.ownerauth._id;
+  booking.cancelReason = String((req.body && req.body.reason) || "").slice(0, 300) || undefined;
+  if (booking.paymentMethod === "M_PESA" && booking.refundStatus === "none") booking.refundStatus = "pending";
+  await booking.save();
+
+  res.status(200).json({ data: await reloadBooking(booking._id), status: "OK" });
+};
+
+exports.cancelBooking = cancelBooking;
+// DELETE kept for older clients; it cancels rather than erasing the record.
+exports.deleteBooking = cancelBooking;
+
+// Buses an operator may see bookings for (all of them for a superadmin).
+const busScope = async (owner) => (owner.role === "superadmin" ? null : Bus.find({ owner: owner._id }).distinct("_id"));
+
+// GET /api/bookings/bus/:busSlug — passenger manifest for one departure.
+exports.getBusManifest = async (req, res) => {
+  const bookings = await Booking.find({ bus: req.bus._id })
+    .sort({ createdAt: 1 })
+    .populate("self checkedInBy", "name")
+    .populate("user guest", "name email phone");
+  res.json({ bus: req.bus, bookings });
+};
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// GET /api/bookings/lookup/:code — find a booking by ticket number (ML-XXXXXXXX),
+// booking id, M-Pesa receipt or payment reference.
+exports.lookupBooking = async (req, res) => {
+  const raw = String(req.params.code || "").trim();
+  let code = raw.replace(/^ML-?/i, "");
+  // QR codes on tickets hold JSON with the booking id in "b".
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.b) code = String(parsed.b);
+  } catch (e) { /* not a QR payload */ }
+  if (code.length < 6) return res.status(400).json({ error: "Enter the ticket number, e.g. ML-1A2B3C4D." });
+
+  const or = [{ paymentRef: code }, { mpesaReceipt: code.toUpperCase() }];
+  if (/^[a-f0-9]{24}$/i.test(code)) or.push({ _id: code });
+  if (/^[a-f0-9]{6,23}$/i.test(code)) {
+    or.push({ $expr: { $regexMatch: { input: { $toString: "$_id" }, regex: `${escapeRegex(code.toLowerCase())}$` } } });
+  }
+  const filter = { $or: or };
+  const scope = await busScope(req.ownerauth);
+  if (scope) filter.bus = { $in: scope };
+
+  const bookings = await Booking.find(filter)
+    .limit(5)
+    .populate("bus", BUS_FIELDS)
+    .populate("checkedInBy", "name")
+    .populate("user guest", "name email phone");
+  if (bookings.length === 0) return res.status(404).json({ error: "No booking found for that ticket." });
+  res.json({ data: bookings });
 };
 
 // GET /api/bookings/my

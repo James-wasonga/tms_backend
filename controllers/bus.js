@@ -1,4 +1,5 @@
 const Bus = require("../models/Bus");
+const Booking = require("../models/Booking");
 const _ = require("lodash");
 const sharp = require("sharp");
 const path = require("path");
@@ -12,6 +13,8 @@ const EDITABLE = [
   "departure_time", "travel", "startLocation", "endLocation", "journeyDate",
   "boardingPoints", "droppingPoints", "seatsConfiguration",
 ];
+
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const toList = (value) =>
   typeof value === "string" ? value.split(",").map((s) => s.trim()).filter(Boolean) : value;
@@ -132,8 +135,17 @@ exports.searchBusByFilter = async (req, res) => {
 };
 
 exports.create = async (req, res) => {
-  const busExists = await Bus.findOne({ busNumber: req.body.busNumber });
-  if (busExists) return res.status(403).json({ error: "Bus is already added!" });
+  if (req.ownerauth.role !== "superadmin" && !req.ownerauth.isVerified) {
+    return res.status(403).json({ error: "Your operator account is awaiting approval. You can publish buses once it's approved." });
+  }
+  // One plate can run on many dates, but not twice at the same date and time.
+  const plate = String(req.body.busNumber || "").trim();
+  const clash = plate && await Bus.findOne({
+    busNumber: new RegExp(`^${escapeRegex(plate)}$`, "i"),
+    journeyDate: req.body.journeyDate,
+    departure_time: req.body.departure_time,
+  });
+  if (clash) return res.status(409).json({ error: `${plate} already has a departure on ${req.body.journeyDate} at ${req.body.departure_time}.` });
 
   const data = editableFields(req.body);
   if (req.file !== undefined) data.image = await saveImage(req.file);
@@ -151,17 +163,35 @@ exports.update = async (req, res) => {
   const data = editableFields(req.body);
   if (req.file !== undefined) data.image = await saveImage(req.file);
 
+  const takenSeats = [...(req.bus.bookedSeat || []), ...(req.bus.soldSeat || [])].map(Number);
+  if (data.numberOfSeats !== undefined && takenSeats.length && Number(data.numberOfSeats) <= Math.max(...takenSeats)) {
+    return res.status(409).json({ error: `Seat ${Math.max(...takenSeats) + 1} is already booked, so the bus needs at least that many seats.` });
+  }
+
   const bus = _.extend(req.bus, data);
-  const taken = new Set([...(bus.bookedSeat || []), ...(bus.soldSeat || [])].map(String)).size;
+  const taken = new Set(takenSeats.map(String)).size;
   bus.seatsAvailable = Math.max(0, (bus.numberOfSeats || 0) - taken);
-  bus.isAvailable = checkDateAvailability(bus.journeyDate);
+  // Operators can pause sales; a departure in the past is never available.
+  const wanted = req.body.isAvailable === undefined ? bus.isAvailable : [true, "true"].includes(req.body.isAvailable);
+  bus.isAvailable = wanted && checkDateAvailability(bus.journeyDate);
 
   await bus.save();
   res.json(bus);
 };
 
 exports.remove = async (req, res) => {
+  const active = await Booking.countDocuments({ bus: req.bus._id, status: { $ne: "cancelled" } });
+  if (active > 0) {
+    return res.status(409).json({ error: `This bus has ${active} active booking(s). Stop sales instead, or cancel the bookings first.` });
+  }
   let bus = req.bus;
   await bus.remove();
   res.json({ message: "Bus removed successfully" });
+};
+
+// GET /api/bus/mine — buses the signed-in operator manages (all for a superadmin).
+exports.getMyBuses = async (req, res) => {
+  const filter = req.ownerauth.role === "superadmin" ? {} : { owner: req.ownerauth._id };
+  const buses = await Bus.find(filter).populate("owner", "name").sort({ journeyDate: -1, departure_time: 1 });
+  res.json(buses);
 };

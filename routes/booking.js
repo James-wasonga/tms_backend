@@ -8,6 +8,9 @@ const {
   postUserBooking,
   postSold,
   deleteBooking,
+  cancelBooking,
+  getBusManifest,
+  lookupBooking,
   getAllBookings
 } = require("../controllers/booking");
 
@@ -27,7 +30,10 @@ router.post("/", requireUserSignin, postUserBooking);
 // Operators
 router.get("/owner", requireOwnerSignin, getOwnerBookings);
 router.get("/all", requireSuperadminSignin, getAllBookings);
+router.get("/lookup/:code", requireOwnerSignin, lookupBooking);
+router.get("/bus/:busSlug", requireOwnerSignin, isPoster, getBusManifest);
 router.post("/sold/:busSlug", requireOwnerSignin, isPoster, postSold);
+router.post("/:bookingId/cancel", requireOwnerSignin, isBookingOwner, cancelBooking);
 router.patch("/:bookingId", requireOwnerSignin, isBookingOwner, changeVerificationStatus);
 router.delete("/:bookingId", requireOwnerSignin, isBookingOwner, deleteBooking);
 

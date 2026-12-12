@@ -57,6 +57,7 @@ app.use("/api/locations", require("./routes/location"));
 app.use("/api/owners", require("./routes/owner"));
 app.use("/api/travels", require("./routes/travel"));
 app.use("/api/users", require("./routes/user"));
+app.use("/api/admin", require("./routes/admin"));
 app.use("/api/api-user", require("./routes/user")); // Added to resolve 404 for /api/api-user/* endpoints
 
 app.use((req, res) => res.status(404).json({ status: "FAILED", error: "Not found" }));
