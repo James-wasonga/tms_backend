@@ -1,54 +1,48 @@
-const { validationResult, check } = require('express-validator');
+const { validationResult, check } = require("express-validator");
 
-exports.userSignupValidator = [
-  // Validate and sanitize the user's name
-  check('name')
-    .notEmpty()
-    .withMessage('Name is required')
-    .isLength({ min: 2, max: 50 })
-    .withMessage('Name must be between 2 to 50 characters')
-    .trim(),
+const report = (firstOnly = false) => (req, res, next) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    const messages = errors.array().map((e) => e.msg);
+    return res.status(400).json({ status: "FAILED", error: firstOnly ? messages[0] : messages });
+  }
+  next();
+};
 
-  // Validate and sanitize the user's email
-  check('email')
-    .isEmail()
-    .withMessage('Email must be a valid email address')
-    .normalizeEmail(),
+const strongPassword = (field) =>
+  check(field)
+    .isString()
+    .withMessage("Password is required")
+    .isLength({ min: 8, max: 128 })
+    .withMessage("Password must be at least 8 characters")
+    .matches(/\d/)
+    .withMessage("Password must contain at least one number");
 
-  // Validate and sanitize the user's password
-  check('password')
-    .isLength({ min: 6 })
-    .withMessage('Password must be at least 6 characters'),
+const name = check("name")
+  .isString()
+  .withMessage("Name is required")
+  .trim()
+  .isLength({ min: 2, max: 50 })
+  .withMessage("Name must be between 2 and 50 characters");
 
-  // Handle validation errors
-  (req, res, next) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      const errorMessages = errors.array().map((error) => error.msg);
-      return res.status(400).json({ status: "FAILED",  error: errorMessages });
-    }
-    next(); // Proceed to the next middleware if there are no validation errors
-  },
+const email = check("email")
+  .isString()
+  .withMessage("Email is required")
+  .trim()
+  .isEmail()
+  .withMessage("Email must be a valid email address");
+
+exports.userSignupValidator = [name, email, strongPassword("password"), report()];
+
+exports.ownerSignupValidator = [
+  name,
+  email,
+  strongPassword("password"),
+  check("phone").notEmpty().withMessage("Phone is required"),
+  check("citizenshipNumber").isString().trim().notEmpty().withMessage("ID number is required"),
+  report(),
 ];
 
+exports.passwordResetValidator = [strongPassword("newPassword"), report(true)];
 
-exports.passwordResetValidator = [
-    // Check for the new password
-    check('newPassword')
-      .notEmpty()
-      .withMessage('Password is required')
-      .isLength({ min: 6 })
-      .withMessage('Password must be at least 6 characters long')
-      .matches(/\d/)
-      .withMessage('Password must contain at least one number'),
-  
-    // Handle validation errors
-    (req, res, next) => {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        const errorMessages = errors.array().map((error) => error.msg);
-        return res.status(400).json({ error: errorMessages[0] }); // Show the first error that occurred
-      }
-      next(); // Proceed to the next middleware if there are no validation errors
-    },
-  ];
+exports.passwordChangeValidator = [strongPassword("new_password"), report(true)];

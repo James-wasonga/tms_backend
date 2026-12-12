@@ -1,190 +1,114 @@
 const Owner = require("../models/Owner");
-const jwt = require("jsonwebtoken");
-const _ = require("lodash");
-const dotenv = require("dotenv");
-const bcrypt = require("bcryptjs");
+const { emailQuery } = require("../helpers/misc");
+const tokens = require("../helpers/tokens");
 
-dotenv.config();
+const publicOwner = (owner) => ({
+  _id: owner._id,
+  name: owner.name,
+  email: owner.email,
+  phone: owner.phone,
+  role: owner.role,
+  photo: owner.photo,
+  isVerified: owner.isVerified,
+});
 
-
+// Operators register themselves; they always start as unverified "owner"s.
 exports.signup = async (req, res) => {
-  const ownerExists = await Owner.findOne({ email: req.body.email });
-  if (ownerExists)
-    return res.status(403).json({
-      status: "FAILED",
-      error: "Email is taken!"
-    });
-  const newowner = new Owner(req.body);
-  const owner = await newowner.save();
+  const { name, email, password, phone, citizenshipNumber } = req.body;
 
-  owner.salt = undefined;
-  owner.hashed_password = undefined;
-  res.status(201).json({ status: "OK",owner});
+  const ownerExists = await Owner.findOne(emailQuery(email));
+  if (ownerExists) {
+    return res.status(403).json({ status: "FAILED", error: "Email is taken!" });
+  }
+
+  const owner = new Owner({
+    name,
+    email: String(email).trim().toLowerCase(),
+    password,
+    phone,
+    citizenshipNumber,
+    role: "owner",
+    isVerified: false,
+  });
+  await owner.save();
+
+  res.status(201).json({ status: "OK", owner: publicOwner(owner) });
 };
 
 exports.signin = async (req, res) => {
-  try {
-    
-    const { email, password } = req.body;
-    const owner = await Owner.findOne({ email });
-  
-    if (!owner) {
-      return res.status(401).json({
-        status: "FAILED",
-        error: "owner with that email does not exist."
-      });
-    }
-  
-    if (!owner.authenticate(password)) {
-      return res.status(401).json({
-        status: "FAILED",
-        error: "Email and password do not match"
-      });
-    }
-  
-    const payload = {
-      _id: owner.id,
-      name: owner.name,
-      email: owner.email,
-      role: owner.role,
-      refresh_hash: owner.salt,
-      avatar: owner.photo || null
-    };
-   console.log("================ SIGNIN : ===============",req.body, owner, payload)
-  
-     const token = jwt.sign(payload, process.env.JWT_SECRET, {
-      algorithm: 'HS256',
-      expiresIn: '24h', // Set the expiration time for the token
-    })
-     console.log("TOKEN: ", token)
-
-    return res.json({ token,   user: owner});
-  
-  } catch (error) {
-    console.log("err", error)
-    return res.status(500).json({ status: "FAILED", message: error})
+  const { email, password } = req.body;
+  if (!email || !password) {
+    return res.status(400).json({ status: "FAILED", error: "Email and password are required." });
   }
+
+  const owner = await Owner.findOne(emailQuery(email));
+  if (!owner || !owner.authenticate(password)) {
+    return res.status(401).json({ status: "FAILED", error: "That email and password combination is incorrect." });
+  }
+
+  if (owner.needsRehash()) {
+    owner.password = password;
+    await owner.save();
+  }
+
+  const token = tokens.signOwnerToken(owner);
+  const profile = publicOwner(owner);
+  return res.json({ token, owner: profile, user: profile });
 };
 
+// Issues a fresh token for an operator who is already signed in.
 exports.refreshToken = async (req, res) => {
-  if (req.body && req.body._id) {
-    const owner = await Owner.findOne({ _id: req.body._id });
+  const owner = await Owner.findById(req.ownerauth._id);
+  if (!owner) return res.status(401).json({ status: "FAILED", error: "Not authorized" });
+  return res.json({ token: tokens.signOwnerToken(owner) });
+};
 
-    const payload = {
-      _id: owner.id,
-      name: owner.name,
-      email: owner.email,
-      role: owner.role,
-      refresh_hash: owner.salt,
-      avatar: owner.photo || null
-    };
-
-    const token = jwt.sign(
-      payload,
-      process.env.JWT_SECRET /*{ expiresIn: 5 }*/
-    );
-
-    return res.json({ token });
-  }
-  return res.json({  status: "FAILED",error: "Invalid content" });
+const loadOwner = async (req) => {
+  const decoded = tokens.verify(req.headers.authorization);
+  if (!decoded || !decoded._id || decoded.kind === "user") return null;
+  return Owner.findById(decoded._id).select("name email role salt hashed_password isVerified");
 };
 
 exports.requireOwnerSignin = async (req, res, next) => {
-  const token = req.headers.authorization;
-
-  if (token) {
-    const owner = parseToken(token);
-
-    console.log("owner", owner)
-
-    const foundowner = await Owner.findById(owner._id).select("name role salt hashed_password");
-         console.log("foundowner", foundowner)
-    if (foundowner) {
-      req.ownerauth = foundowner;
-      next();
-    } else res.status(401).json({ status: "FAILED", error: "Not authorized!" });
-  } else {
-    res.status(401).json({  status: "FAILED",error: "Not authorized" });
-  }
+  const owner = await loadOwner(req);
+  if (!owner) return res.status(401).json({ status: "FAILED", error: "Not authorized" });
+  req.ownerauth = owner;
+  next();
 };
-
-function parseToken(token) {
-  console.log(process.env.JWT_SECRET)
-  //console.log("token", token)
-  try {
-    return jwt.verify(token.split(" ")[1], process.env.JWT_SECRET);
-  } catch (err) {
-    console.log("err", err)
-    return false;
-  }
-}
 
 exports.requireSuperadminSignin = async (req, res, next) => {
-  const token = req.headers.authorization;
-
-  if (token) {
-    const owner = parseToken(token);
-
-    const foundowner = await Owner.findById(owner._id).select("name role");
-
-    if (foundowner && foundowner.role === "superadmin") {
-      req.ownerauth = foundowner;
-      next();
-    } else res.status(401).json({ error: "Not authorized!" });
-  } else {
-    res.status(401).json({  status: "FAILED",error: "Not authorized" });
+  const owner = await loadOwner(req);
+  if (!owner || owner.role !== "superadmin") {
+    return res.status(401).json({ status: "FAILED", error: "Not authorized" });
   }
+  req.ownerauth = owner;
+  next();
 };
 
+const sameId = (a, b) => Boolean(a && b && String(a._id || a) === String(b._id || b));
+
 exports.isPoster = (req, res, next) => {
-  let sameUser =
-    req.bus &&
-    req.ownerauth &&
-    req.bus.owner._id.toString() === req.ownerauth._id.toString();
-  let adminUser =
-    req.bus && req.ownerauth && req.ownerauth.role === "superadmin";
-
-  let isPoster = sameUser || adminUser;
-
-  if (!isPoster) {
-    return res.status(403).json({
-      status: "FAILED",
-      error: "User is not authorized to perform this action"
-    });
+  const allowed =
+    req.bus && req.ownerauth && (req.ownerauth.role === "superadmin" || sameId(req.bus.owner, req.ownerauth));
+  if (!allowed) {
+    return res.status(403).json({ status: "FAILED", error: "User is not authorized to perform this action" });
   }
   next();
 };
 
 exports.isBookingOwner = (req, res, next) => {
-  let sameUser =
-    req.booking &&
-    req.ownerauth &&
-    req.booking.owner._id.toString() === req.ownerauth._id.toString();
-
-  let adminUser =
-    req.booking && req.ownerauth && req.ownerauth.role === "superadmin";
-
-  let isPoster = sameUser || adminUser;
-
-  if (!isPoster) {
-    return res.status(403).json({
-      status: "FAILED",
-      error: "User is not authorized to perform this action"
-    });
+  const allowed =
+    req.booking && req.ownerauth && (req.ownerauth.role === "superadmin" || sameId(req.booking.owner, req.ownerauth));
+  if (!allowed) {
+    return res.status(403).json({ status: "FAILED", error: "User is not authorized to perform this action" });
   }
   next();
 };
 
+// The signed-in operator is viewing or editing their own profile (or is a superadmin).
 exports.isAuth = (req, res, next) => {
-  let user =
-    req.ownerprofile &&
-    req.ownerauth &&
-    req.ownerprofile._id.toString() === req.ownerauth._id.toString();
-  if (!user) {
-    return res.status(403).json({
-      status: "FAILED",
-      error: "Access denied"
-    });
-  }
+  const allowed =
+    req.ownerprofile && req.ownerauth && (req.ownerauth.role === "superadmin" || sameId(req.ownerprofile, req.ownerauth));
+  if (!allowed) return res.status(403).json({ status: "FAILED", error: "Access denied" });
   next();
 };

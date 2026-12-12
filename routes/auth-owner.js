@@ -1,17 +1,12 @@
 const express = require("express");
-
-const {
-  signup,
-  signin,
-  refreshToken
-} = require("../controllers/auth-owner");
-
-const { userSignupValidator } = require("../validator");
+const { signup, signin, refreshToken, requireOwnerSignin } = require("../controllers/auth-owner");
+const { ownerSignupValidator } = require("../validator");
+const { authLimiter } = require("../helpers/rateLimit");
 
 const router = express.Router();
 
-router.post("/signup", userSignupValidator, signup);
-router.post("/signin", signin);
-router.post("/refreshtoken", refreshToken)
+router.post("/signup", authLimiter, ownerSignupValidator, signup);
+router.post("/signin", authLimiter, signin);
+router.post("/refreshtoken", requireOwnerSignin, refreshToken);
 
 module.exports = router;

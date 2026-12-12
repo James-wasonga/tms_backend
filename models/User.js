@@ -1,6 +1,5 @@
 const mongoose = require("mongoose");
-const { v1 } = require("uuid");
-const crypto = require("crypto");
+const { applyPasswordMethods } = require("../helpers/password");
 
 const userSchema = new mongoose.Schema(
   {
@@ -8,7 +7,7 @@ const userSchema = new mongoose.Schema(
       type: String,
       trim: true,
       required: true,
-      maxlength: 32,
+      maxlength: 60,
     },
     address: {
       type: String,
@@ -39,8 +38,10 @@ const userSchema = new mongoose.Schema(
     photo: {
       type: String,
     },
-    resetPasswordLink: {
-      data: String,
+    // Current password-reset token (a short-lived JWT). Cleared once used.
+    resetToken: {
+      type: String,
+      select: false,
     },
     salt: String,
     isVerified: {
@@ -51,38 +52,6 @@ const userSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// virtual field
-userSchema
-  .virtual("password")
-  .set(function (password) {
-    // create temporary variable called _password
-    this._password = password;
-    // generate a timestamp
-    this.salt = v1();
-    // encryptPassword()
-    this.hashed_password = this.encryptPassword(password);
-  })
-  .get(function () {
-    return this._password;
-  });
-
-// methods
-userSchema.methods = {
-  authenticate: function (plainText) {
-    return this.encryptPassword(plainText) === this.hashed_password;
-  },
-
-  encryptPassword: function (password) {
-    if (!password) return "";
-    try {
-      return crypto
-        .createHmac("sha1", this.salt)
-        .update(password)
-        .digest("hex");
-    } catch (err) {
-      return "";
-    }
-  },
-};
+applyPasswordMethods(userSchema);
 
 module.exports = mongoose.model("User", userSchema);

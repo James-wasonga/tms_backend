@@ -7,6 +7,10 @@ const swaggerSpec = require('./swaggerConfig');
 
 const app = express();
 
+// Render and similar hosts sit behind one proxy; needed for per-IP rate limits.
+app.set("trust proxy", Number(process.env.TRUST_PROXY || 1));
+app.disable("x-powered-by");
+
 // Import methods
 const { runEveryMidnight, dbConnection, errorHandler } = require("./helpers");
 const logger = require("./helpers/logger");
@@ -33,9 +37,9 @@ app.use(cors({
   methods: ['GET','POST','PUT','DELETE','PATCH','OPTIONS'],
   allowedHeaders: ['Content-Type','Authorization','Accept'],
 }));
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
 app.use(express.static("public"));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: "100kb" }));
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 app.use('/api/payments', require('./routes/payments'));
 
@@ -55,11 +59,28 @@ app.use("/api/travels", require("./routes/travel"));
 app.use("/api/users", require("./routes/user"));
 app.use("/api/api-user", require("./routes/user")); // Added to resolve 404 for /api/api-user/* endpoints
 
+app.use((req, res) => res.status(404).json({ status: "FAILED", error: "Not found" }));
+
 // Error handling middleware
 app.use(function (err, req, res, next) {
-  return res.status(500).json({
-    error: errorHandler(err) || "Something went wrong!",
-  });
+  if (err.type === "entity.parse.failed") {
+    return res.status(400).json({ status: "FAILED", error: "Invalid JSON body" });
+  }
+  if (err.name === "MulterError") {
+    const message = err.code === "LIMIT_FILE_SIZE" ? "Image must be 5 MB or smaller." : err.message;
+    return res.status(400).json({ status: "FAILED", error: message });
+  }
+  if (err.status && err.status < 500) {
+    return res.status(err.status).json({ status: "FAILED", error: err.message });
+  }
+  if (err.name === "CastError") {
+    return res.status(400).json({ status: "FAILED", error: "Invalid id" });
+  }
+  const message = errorHandler(err);
+  if (err.name === "ValidationError" || err.code === 11000) {
+    return res.status(400).json({ status: "FAILED", error: message || "Invalid data" });
+  }
+  return res.status(500).json({ status: "FAILED", error: "Something went wrong!" });
 });
 
 // Run every midnight to check if bus departing date has passed

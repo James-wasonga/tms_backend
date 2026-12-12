@@ -1,6 +1,5 @@
 const mongoose = require("mongoose");
-const { v1 } = require("uuid");
-const crypto = require("crypto");
+const { applyPasswordMethods } = require("../helpers/password");
 
 const ownerSchema = new mongoose.Schema(
   {
@@ -46,38 +45,6 @@ const ownerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// virtual field
-ownerSchema
-  .virtual("password")
-  .set(function (password) {
-    // create temporary variable called _password
-    this._password = password;
-    // generate a timestamp
-    this.salt = v1();
-    // encryptPassword()
-    this.hashed_password = this.encryptPassword(password);
-  })
-  .get(function () {
-    return this._password;
-  });
-
-// methods
-ownerSchema.methods = {
-  authenticate: function (plainText) {
-    return this.encryptPassword(plainText) === this.hashed_password;
-  },
-
-  encryptPassword: function (password) {
-    if (!password) return "";
-    try {
-      return crypto
-        .createHmac("sha1", this.salt)
-        .update(password)
-        .digest("hex");
-    } catch (err) {
-      return "";
-    }
-  },
-};
+applyPasswordMethods(ownerSchema);
 
 module.exports = mongoose.model("Owner", ownerSchema);

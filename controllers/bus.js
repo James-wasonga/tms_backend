@@ -5,8 +5,37 @@ const path = require("path");
 const fs = require("fs");
 const { checkDateAvailability } = require("../helpers");
 
+// Fields an operator may set on a bus. Ownership, seat inventory and
+// availability are managed by the server.
+const EDITABLE = [
+  "name", "type", "busNumber", "fare", "features", "description", "numberOfSeats", "image",
+  "departure_time", "travel", "startLocation", "endLocation", "journeyDate",
+  "boardingPoints", "droppingPoints", "seatsConfiguration",
+];
+
+const toList = (value) =>
+  typeof value === "string" ? value.split(",").map((s) => s.trim()).filter(Boolean) : value;
+
+const editableFields = (body) => {
+  const data = _.pick(body, EDITABLE);
+  for (const key of ["boardingPoints", "droppingPoints", "features"]) {
+    if (data[key] !== undefined) data[key] = toList(data[key]);
+  }
+  return data;
+};
+
+// Resizes an uploaded image and returns its public path.
+const saveImage = async (file) => {
+  const output = file.filename.replace(/\.[^.]+$/, ".jpg");
+  try {
+    await sharp(file.path).resize(800).jpeg({ quality: 82 }).toFile(path.resolve(file.destination, "resized", output));
+  } finally {
+    fs.unlink(file.path, () => {});
+  }
+  return "uploads/busimage/resized/" + output;
+};
+
 exports.busBySlug = async (req, res, next, slug) => {
-  console.log("busBySlug", slug);
   const bus = await Bus.findOne({ slug }).populate("owner", "name role");
   if (!bus) {
     return res.status(400).json({
@@ -14,7 +43,6 @@ exports.busBySlug = async (req, res, next, slug) => {
       error: "Bus not found"
     });
   }
-  //console.log("busBySlug", bus);
   req.bus = bus; // adds bus object in req with bus info
   next();
 };
@@ -27,7 +55,7 @@ exports.getBuses = async (req, res) => {
   const buses = await Bus.find()
     .populate("owner", "name")
     .populate("travel", "name")
-    .sort({ created: -1 });
+    .sort({ createdAt: -1 });
 
   res.json(buses);
 };
@@ -36,7 +64,7 @@ exports.getAllAvailableBuses = async (req, res) => {
   const buses = await Bus.find({ isAvailable: true })
     .populate("owner", "name phone")
     .populate("travel", "name")
-    .sort({ created: -1 });
+    .sort({ createdAt: -1 });
 
   res.json(buses);
 };
@@ -45,7 +73,7 @@ exports.getAllUnavailableBuses = async (req, res) => {
   const buses = await Bus.find({ isAvailable: false })
     .populate("owner", "name phone")
     .populate("travel", "name")
-    .sort({ created: -1 });
+    .sort({ createdAt: -1 });
 
   res.json(buses);
 };
@@ -54,7 +82,7 @@ exports.getAvailableBusesOfOwner = async (req, res) => {
   const buses = await Bus.find({ owner: req.ownerauth, isAvailable: true })
     .populate("owner", "name")
     .populate("travel", "name")
-    .sort({ created: -1 });
+    .sort({ createdAt: -1 });
 
   res.json(buses);
 };
@@ -63,7 +91,7 @@ exports.getUnavailableBusesOfOwner = async (req, res) => {
   const buses = await Bus.find({ owner: req.ownerauth, isAvailable: false })
     .populate("owner", "name")
     .populate("travel", "name")
-    .sort({ created: -1 });
+    .sort({ createdAt: -1 });
 
   res.json(buses);
 };
@@ -105,71 +133,30 @@ exports.searchBusByFilter = async (req, res) => {
 
 exports.create = async (req, res) => {
   const busExists = await Bus.findOne({ busNumber: req.body.busNumber });
-  if (busExists)
-    return res.status(403).json({ error: "Bus is already added!" });
+  if (busExists) return res.status(403).json({ error: "Bus is already added!" });
 
-  if (req.file !== undefined) {
-    const { filename: image } = req.file;
-    await sharp(req.file.path)
-      .resize(800)
-      .jpeg({ quality: 100 })
-      .toFile(path.resolve(req.file.destination, "resized", image));
-    fs.unlinkSync(req.file.path);
-    req.body.image = "busimage/resized/" + image;
-  }
+  const data = editableFields(req.body);
+  if (req.file !== undefined) data.image = await saveImage(req.file);
 
-  // Handle boardingPoints — accept both string (comma-separated) and array
-  if (req.body.boardingPoints && typeof req.body.boardingPoints === "string") {
-    req.body.boardingPoints = req.body.boardingPoints.split(",").map(s => s.trim());
-  }
-
-  // Handle droppingPoints — accept both string and array
-  if (req.body.droppingPoints && typeof req.body.droppingPoints === "string") {
-    req.body.droppingPoints = req.body.droppingPoints.split(",").map(s => s.trim());
-  }
-
-  // Handle features — accept both string and array
-  if (req.body.features && typeof req.body.features === "string") {
-    req.body.features = req.body.features.split(",").map(s => s.trim());
-  }
-
-  const bus = new Bus(req.body);
-  bus.seatsAvailable = req.body.numberOfSeats || 44;
-
-  if (!checkDateAvailability(req.body.journeyDate)) {
-    bus.isAvailable = false;
-  } else {
-    bus.isAvailable = true;
-  }
-
-  bus.owner = req.ownerauth;
+  const bus = new Bus(data);
+  bus.seatsAvailable = bus.numberOfSeats || 44;
+  bus.isAvailable = checkDateAvailability(bus.journeyDate);
+  bus.owner = req.ownerauth._id;
 
   await bus.save();
   res.json(bus);
 };
 
 exports.update = async (req, res) => {
-  if (req.file !== undefined) {
-    const { filename: image } = req.file;
+  const data = editableFields(req.body);
+  if (req.file !== undefined) data.image = await saveImage(req.file);
 
-    //Compress image
-    await sharp(req.file.path)
-      .resize(800)
-      .jpeg({ quality: 100 })
-      .toFile(path.resolve(req.file.destination, "resized", image));
-    fs.unlinkSync(req.file.path);
-    req.body.image = "busimage/resized/" + image;
-  }
-
-  let bus = req.bus;
-  bus = _.extend(bus, req.body);
-
-  if (!checkDateAvailability(req.body.journeyDate)) {
-    bus.isAvailable = false;
-  }
+  const bus = _.extend(req.bus, data);
+  const taken = new Set([...(bus.bookedSeat || []), ...(bus.soldSeat || [])].map(String)).size;
+  bus.seatsAvailable = Math.max(0, (bus.numberOfSeats || 0) - taken);
+  bus.isAvailable = checkDateAvailability(bus.journeyDate);
 
   await bus.save();
-
   res.json(bus);
 };
 

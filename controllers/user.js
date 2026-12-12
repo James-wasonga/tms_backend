@@ -1,95 +1,76 @@
 const User = require("../models/User");
+const { emailQuery } = require("../helpers/misc");
+
+const SAFE_FIELDS = "name email phone address createdAt updatedAt";
+
+const publicUser = (user) => ({
+  _id: user._id,
+  name: user.name,
+  email: user.email,
+  phone: user.phone,
+  address: user.address,
+});
 
 exports.getAllUsers = async (req, res) => {
-  const users = await User.find().sort({ created: -1 }).select("name email phone createdAt updatedAt address");
+  const users = await User.find().sort({ createdAt: -1 }).select(SAFE_FIELDS);
   res.json(users);
 };
 
 exports.userById = async (req, res, next, id) => {
-  const user = await User.findById(id);
-  if (user) {
-    user.salt = undefined;
-    user.hashed_password = undefined;
-    req.userprofile = user;
-    next();
-  } else {
-    res.status(400).json({ status: "FAILED", error: "User not found!" });
-  }
+  const user = await User.findById(id).select(SAFE_FIELDS).catch(() => null);
+  if (!user) return res.status(404).json({ status: "FAILED", error: "User not found!" });
+  req.userprofile = user;
+  next();
 };
 
-exports.read = (req, res) => {
-  return res.json(req.userprofile);
-};
+exports.read = (req, res) => res.json(req.userprofile);
 
+// Updates the signed-in user's own profile.
 exports.updateUser = async (req, res) => {
-  try {
-    const { userid, name, email, phone, address } = req.body;
-    const targetId = userid || (req.userauth && req.userauth._id);
+  const { name, email, phone, address } = req.body;
+  const user = await User.findById(req.userauth._id);
+  if (!user) return res.status(404).json({ status: "FAILED", error: "User not found!" });
 
-    if (!targetId) {
-      return res.status(400).json({ status: "FAILED", error: "User ID is required." });
+  if (name !== undefined) {
+    const clean = String(name).trim();
+    if (clean.length < 2 || clean.length > 60) {
+      return res.status(400).json({ status: "FAILED", error: "Name must be between 2 and 60 characters." });
     }
-
-    let user = await User.findById(targetId);
-    if (!user) {
-      return res.status(404).json({ status: "FAILED", error: "User not found!" });
-    }
-
-    if (name) user.name = name;
-    if (email) user.email = email;
-    if (phone) user.phone = phone;
-    if (address !== undefined) user.address = address;
-    user.updated = Date.now();
-
-    await user.save();
-
-    user.salt = undefined;
-    user.hashed_password = undefined;
-
-    return res.json({
-      status: "SUCCESS",
-      message: "Profile updated successfully!",
-      user: {
-        _id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        address: user.address,
-      }
-    });
-  } catch (err) {
-    return res.status(500).json({ status: "FAILED", error: err.message });
+    user.name = clean;
   }
+
+  if (email !== undefined && String(email).trim().toLowerCase() !== String(user.email || "").toLowerCase()) {
+    const clean = String(email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      return res.status(400).json({ status: "FAILED", error: "Enter a valid email address." });
+    }
+    const taken = await User.findOne({ ...emailQuery(clean), _id: { $ne: user._id } });
+    if (taken) return res.status(409).json({ status: "FAILED", error: "That email is already used by another account." });
+    user.email = clean;
+  }
+
+  if (phone !== undefined) user.phone = String(phone).trim().slice(0, 20);
+  if (address !== undefined) user.address = String(address).trim().slice(0, 64);
+
+  await user.save();
+  return res.json({ status: "SUCCESS", message: "Profile updated successfully!", user: publicUser(user) });
 };
 
+// Changes the signed-in user's own password.
 exports.changePassword = async (req, res) => {
-  try {
-    const { userid, old_password, new_password } = req.body;
-    const targetId = userid || (req.userauth && req.userauth._id);
-
-    if (!targetId) {
-      return res.status(400).json({ status: "FAILED", error: "User ID is required." });
-    }
-
-    const user = await User.findById(targetId);
-    if (!user) {
-      return res.status(404).json({ status: "FAILED", error: "User not found!" });
-    }
-
-    if (!old_password || !new_password) {
-      return res.status(400).json({ status: "FAILED", error: "Current and new passwords are required." });
-    }
-
-    if (!user.authenticate(old_password)) {
-      return res.status(400).json({ status: "FAILED", error: "Current password is incorrect." });
-    }
-
-    user.password = new_password;
-    user.updated = Date.now();
-    await user.save();
-
-    return res.json({ status: "SUCCESS", message: "Password updated successfully!" });
-  } catch (err) {
-    return res.status(500).json({ status: "FAILED", error: err.message });
+  const { old_password, new_password } = req.body;
+  if (!old_password || !new_password) {
+    return res.status(400).json({ status: "FAILED", error: "Current and new passwords are required." });
   }
+
+  const user = await User.findById(req.userauth._id);
+  if (!user) return res.status(404).json({ status: "FAILED", error: "User not found!" });
+
+  if (!user.authenticate(old_password)) {
+    return res.status(400).json({ status: "FAILED", error: "Current password is incorrect." });
+  }
+
+  user.password = new_password;
+  await user.save();
+  return res.json({ status: "SUCCESS", message: "Password updated successfully!" });
 };

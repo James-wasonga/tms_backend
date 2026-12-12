@@ -5,32 +5,31 @@ const {
   getOwnerBookings,
   getUserBookings,
   changeVerificationStatus,
-  postBooking,
   postUserBooking,
   postSold,
   deleteBooking,
   getAllBookings
 } = require("../controllers/booking");
 
-const { checkUserSignin, requireUserSignin } = require("../controllers/auth-user");
+const { requireUserSignin } = require("../controllers/auth-user");
 const {
   requireOwnerSignin,
   isBookingOwner,
+  isPoster,
   requireSuperadminSignin
 } = require("../controllers/auth-owner");
 const { busBySlug } = require("../controllers/bus");
 
-// ── USER ROUTES (frontend expects these) ──────────────────────
-router.get("/my", requireUserSignin, getUserBookings);   // GET user's own bookings
-router.post("/", requireUserSignin, postUserBooking);    // POST create booking (flat, no busSlug in URL)
+// Passengers
+router.get("/my", requireUserSignin, getUserBookings);
+router.post("/", requireUserSignin, postUserBooking);
 
-// ── OWNER ROUTES ──────────────────────────────────────────────
+// Operators
 router.get("/owner", requireOwnerSignin, getOwnerBookings);
 router.get("/all", requireSuperadminSignin, getAllBookings);
-router.post("/sold/:busSlug", requireOwnerSignin, postSold);
-router.post("/book/:busSlug", checkUserSignin, postBooking);  // keep old route
-router.patch("/:bookingId", requireOwnerSignin, changeVerificationStatus);
-router.delete("/:bookingId", requireUserSignin, deleteBooking);
+router.post("/sold/:busSlug", requireOwnerSignin, isPoster, postSold);
+router.patch("/:bookingId", requireOwnerSignin, isBookingOwner, changeVerificationStatus);
+router.delete("/:bookingId", requireOwnerSignin, isBookingOwner, deleteBooking);
 
 router.param("busSlug", busBySlug);
 router.param("bookingId", bookingById);

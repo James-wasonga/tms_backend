@@ -70,6 +70,11 @@ const busSchema = new mongoose.Schema(
       type: Boolean,
       default: false
     },
+    // Sample departures created by seeds/buses.js
+    isDemo: {
+      type: Boolean,
+      default: false
+    },
     travel: {type: ObjectId, ref: "Travel"},
     startLocation: { type: ObjectId, ref: "Location" },
     endLocation: { type: ObjectId, ref: "Location" },
