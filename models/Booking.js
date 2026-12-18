@@ -49,6 +49,16 @@ const bookingSchema = new mongoose.Schema(
     bus: { type: Schema.Types.ObjectId, ref: "Bus" },
     self: {type: Schema.Types.ObjectId, ref: "Owner"},
 
+    // confirmed until an operator cancels it; cancelled bookings keep their record.
+    status: { type: String, enum: ["confirmed", "cancelled"], default: "confirmed" },
+    cancelledAt: { type: Date },
+    cancelReason: { type: String, trim: true, maxlength: 300 },
+    cancelledBy: { type: Schema.Types.ObjectId, ref: "Owner" },
+    refundStatus: { type: String, enum: ["none", "pending", "refunded"], default: "none" },
+    refundNote: { type: String, trim: true, maxlength: 300 },
+    checkedInAt: { type: Date },
+    checkedInBy: { type: Schema.Types.ObjectId, ref: "Owner" },
+
     verification: {
       type: String,
       enum: ["verified", "notverified", "payed"],
@@ -60,5 +70,7 @@ const bookingSchema = new mongoose.Schema(
 
 bookingSchema.index({ paymentRef: 1 }, { unique: true, partialFilterExpression: { paymentRef: { $type: "string" } } });
 bookingSchema.index({ user: 1, createdAt: -1 });
+bookingSchema.index({ bus: 1 });
+bookingSchema.index({ owner: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Booking", bookingSchema);

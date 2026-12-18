@@ -1,4 +1,5 @@
 const User = require("../models/User");
+const Booking = require("../models/Booking");
 const { emailQuery } = require("../helpers/misc");
 
 const SAFE_FIELDS = "name email phone address createdAt updatedAt";
@@ -11,9 +12,20 @@ const publicUser = (user) => ({
   address: user.address,
 });
 
+// Superadmin list of passengers with their booking totals.
 exports.getAllUsers = async (req, res) => {
-  const users = await User.find().sort({ createdAt: -1 }).select(SAFE_FIELDS);
-  res.json(users);
+  const [users, stats] = await Promise.all([
+    User.find().sort({ createdAt: -1 }).select(SAFE_FIELDS).lean(),
+    Booking.aggregate([
+      { $match: { user: { $ne: null }, status: { $ne: "cancelled" } } },
+      { $group: { _id: "$user", bookings: { $sum: 1 }, spent: { $sum: { $ifNull: ["$amount", 0] } }, last: { $max: "$createdAt" } } },
+    ]),
+  ]);
+  const byUser = new Map(stats.map((s) => [String(s._id), s]));
+  res.json(users.map((u) => {
+    const s = byUser.get(String(u._id)) || {};
+    return { ...u, bookings: s.bookings || 0, spent: s.spent || 0, lastBooking: s.last || null };
+  }));
 };
 
 exports.userById = async (req, res, next, id) => {

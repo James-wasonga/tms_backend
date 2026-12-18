@@ -14,7 +14,8 @@ const {
   getAvailableBusesOfOwner,
   getUnavailableBusesOfOwner,
   getAllAvailableBuses,
-  getAllUnavailableBuses
+  getAllUnavailableBuses,
+  getMyBuses
 } = require("../controllers/bus");
 
 const { uploadBusImage } = require("../helpers");
@@ -35,6 +36,7 @@ router.get(
   getUnavailableBusesOfOwner
 );
 
+router.get("/mine", requireOwnerSignin, getMyBuses);
 router.get("/all-bus-available", getAllAvailableBuses);
 router.get("/all-bus-unavailable", getAllUnavailableBuses);
 
