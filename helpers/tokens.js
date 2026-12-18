@@ -41,5 +41,6 @@ module.exports = {
   ownerPayload,
   signUserToken: (user) => sign({ ...userPayload(user), kind: "user" }, process.env.USER_TOKEN_TTL || "7d"),
   signOwnerToken: (owner) => sign({ ...ownerPayload(owner), kind: "owner" }, process.env.OWNER_TOKEN_TTL || "24h"),
-  signResetToken: (user) => sign({ _id: user._id.toString(), purpose: "reset" }, "1h"),
+  // `kind` is "user" or "owner", so a link only works for the account type it was sent to.
+  signResetToken: (account, kind) => sign({ _id: account._id.toString(), purpose: "reset", kind }, "1h"),
 };
