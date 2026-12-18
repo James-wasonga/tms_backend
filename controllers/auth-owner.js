@@ -65,7 +65,7 @@ exports.refreshToken = async (req, res) => {
 
 const loadOwner = async (req) => {
   const decoded = tokens.verify(req.headers.authorization);
-  if (!decoded || !decoded._id || decoded.kind === "user") return null;
+  if (!decoded || !decoded._id || decoded.purpose || decoded.kind === "user") return null;
   return Owner.findById(decoded._id).select("name email role salt hashed_password isVerified");
 };
 

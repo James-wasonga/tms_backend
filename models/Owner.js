@@ -35,6 +35,11 @@ const ownerSchema = new mongoose.Schema(
     photo: {
       type: String,
     },
+    // Current password-reset token (a short-lived JWT). Cleared once used.
+    resetToken: {
+      type: String,
+      select: false,
+    },
     salt: String,
     role: {
       type: String,
